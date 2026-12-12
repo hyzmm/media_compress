@@ -3,10 +3,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::transform::{display_size_u32, layer_transform, CGAffineTransform};
+use super::transform::{display_size_u32, layer_transform, rotation_degrees, CGAffineTransform};
 use super::{
     compute_video_target_dimensions, crf_to_quality_unit, H264Target, VideoCompressOptions,
-    VideoFormat,
+    VideoDisplayInfo, VideoFormat,
 };
 use crate::error::Error;
 
@@ -462,6 +462,51 @@ unsafe fn track_preferred_transform(track: Id) -> CGAffineTransform {
     #[cfg(target_arch = "aarch64")]
     {
         msg_transform(track, sel(c"preferredTransform"))
+    }
+}
+
+/// Display geometry from container/track metadata; never decodes a frame.
+pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
+    let _pool = AutoreleasePool::new();
+
+    unsafe {
+        let url = file_url(path)?;
+        let asset = msg_id2(
+            class(c"AVURLAsset"),
+            sel(c"URLAssetWithURL:options:"),
+            url as Id,
+            std::ptr::null_mut(),
+        );
+        CFRelease(url as CFTypeRef);
+        if asset.is_null() {
+            return Err(Error::DecodeError("AVURLAsset creation failed".into()));
+        }
+
+        let tracks = msg_id1(asset, sel(c"tracksWithMediaType:"), AVMediaTypeVideo as Id);
+        if tracks.is_null() || msg_usize(tracks, sel(c"count")) == 0 {
+            return Err(Error::DecodeError("no video track found".into()));
+        }
+
+        let track = msg_id(tracks, sel(c"firstObject"));
+        if track.is_null() {
+            return Err(Error::DecodeError("no video track found".into()));
+        }
+
+        let size = msg_size(track, sel(c"naturalSize"));
+        let natural_w = size.width.max(0.0) as u32;
+        let natural_h = size.height.max(0.0) as u32;
+        if natural_w == 0 || natural_h == 0 {
+            return Err(Error::DecodeError("video track has zero dimensions".into()));
+        }
+
+        let preferred = track_preferred_transform(track);
+        let (width, height) = display_size_u32(natural_w, natural_h, preferred);
+
+        Ok(VideoDisplayInfo {
+            width,
+            height,
+            rotation: rotation_degrees(preferred),
+        })
     }
 }
 

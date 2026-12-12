@@ -7,7 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::frame_rate::{ceil_fps, frame_duration_100ns};
 use super::rgb;
 use super::windows_sample::{classify_read_sample, ReadSampleAction};
-use super::{compute_video_target_dimensions, H264Target, VideoCompressOptions, VideoFormat};
+use super::{
+    compute_video_target_dimensions, H264Target, VideoCompressOptions, VideoDisplayInfo,
+    VideoFormat,
+};
 use crate::error::Error;
 
 // ---------------------------------------------------------------------------
@@ -1103,6 +1106,55 @@ pub fn compress_file(
     options: VideoCompressOptions,
 ) -> Result<(), Error> {
     transcode(input, output, H264Target::compress(options))
+}
+
+/// Display geometry from container metadata; never decodes a frame.
+pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
+    ensure_media_foundation()?;
+
+    let in_url = wide_path(path);
+
+    unsafe {
+        let mut reader: *mut c_void = std::ptr::null_mut();
+        let hr = MFCreateSourceReaderFromURL(in_url.as_ptr(), std::ptr::null_mut(), &mut reader);
+        if !hres_ok(hr) || reader.is_null() {
+            return Err(err_decode("MFCreateSourceReaderFromURL", hr));
+        }
+
+        let mut native: *mut c_void = std::ptr::null_mut();
+        let hr = com_call!(
+            reader,
+            5,
+            unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> HRESULT,
+            MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+            0u32,
+            &mut native
+        );
+        if !hres_ok(hr) || native.is_null() {
+            release_com(reader);
+            return Err(err_decode("GetNativeMediaType (video)", hr));
+        }
+
+        let size = attr_get_size(native, &MF_MT_FRAME_SIZE);
+        let rotation = attr_get_u32(native, &MF_MT_VIDEO_ROTATION)
+            .map(rgb::normalize_rotation)
+            .unwrap_or(0);
+        release_com(native);
+        release_com(reader);
+
+        let (src_w, src_h) = size.map_err(|hr| err_decode("GetUINT64 (MF_MT_FRAME_SIZE)", hr))?;
+        if src_w == 0 || src_h == 0 {
+            return Err(err_decode("video stream has zero dimensions", -1));
+        }
+
+        let (width, height) = rgb::rotated_dimensions(src_w as usize, src_h as usize, rotation);
+
+        Ok(VideoDisplayInfo {
+            width: width as u32,
+            height: height as u32,
+            rotation,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------

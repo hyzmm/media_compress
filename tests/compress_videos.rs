@@ -2,7 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use media_compress::{compress_video, compress_video_file, VideoCompressOptions};
+use media_compress::{
+    compress_video, compress_video_file, probe_video_display_info, VideoCompressOptions,
+};
 
 fn is_mp4(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && &bytes[4..8] == b"ftyp"
@@ -68,6 +70,8 @@ fn compress_all_test_videos() {
 
         let data = fs::read(&path).unwrap_or_else(|e| panic!("cannot read {}: {}", file_name, e));
 
+        let source_display = probe_video_display_info(&path).ok();
+
         let original_size = data.len();
         eprintln!("  COMPRESS  {}  size: {} bytes", file_name, original_size);
 
@@ -92,6 +96,27 @@ fn compress_all_test_videos() {
                 let out_path = output_dir.join(format!("{}.mp4", stem));
                 fs::write(&out_path, &output_bytes)
                     .unwrap_or_else(|e| panic!("cannot write {}: {}", out_path.display(), e));
+
+                // Compression normalises the container rotation, so the
+                // upright output must keep the source's display aspect ratio
+                // (even when an encoder fallback downscales the frame).
+                if let Some(source) = source_display {
+                    let output = probe_video_display_info(&out_path).unwrap_or_else(|e| {
+                        panic!("cannot probe compressed {}: {}", out_path.display(), e)
+                    });
+                    let source_ratio = source.width as f64 / source.height as f64;
+                    let output_ratio = output.width as f64 / output.height as f64;
+                    assert!(
+                        (source_ratio / output_ratio - 1.0).abs() < 0.01,
+                        "display orientation changed after compression for {}: source {}x{} (rotation {}) -> output {}x{}",
+                        file_name,
+                        source.width,
+                        source.height,
+                        source.rotation,
+                        output.width,
+                        output.height
+                    );
+                }
 
                 let ratio = output_bytes.len() as f64 / original_size as f64 * 100.0;
                 println!(

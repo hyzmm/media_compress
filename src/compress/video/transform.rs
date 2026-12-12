@@ -82,6 +82,25 @@ pub fn display_size_u32(width: u32, height: u32, transform: CGAffineTransform) -
     )
 }
 
+/// Rotation encoded by `transform`, normalised to 0 / 90 / 180 / 270 degrees.
+///
+/// Mirrored (front camera) transforms still report the rotation part of the
+/// matrix; display dimensions are unaffected by the mirror.
+pub fn rotation_degrees(transform: CGAffineTransform) -> u32 {
+    let angle = transform
+        .b
+        .atan2(transform.a)
+        .to_degrees()
+        .rem_euclid(360.0);
+
+    match angle.round() as u32 {
+        45..=134 => 90,
+        135..=224 => 180,
+        225..=314 => 270,
+        _ => 0,
+    }
+}
+
 /// Transform to apply to the composition layer: rotate/mirror the natural frame
 /// upright, move its bounding box to the origin, then scale it to the target
 /// render size.
@@ -118,7 +137,7 @@ pub fn layer_transform(
 
 #[cfg(test)]
 mod tests {
-    use super::{display_size_u32, layer_transform, CGAffineTransform};
+    use super::{display_size_u32, layer_transform, rotation_degrees, CGAffineTransform};
 
     const NATURAL_W: u32 = 1920;
     const NATURAL_H: u32 = 1080;
@@ -234,6 +253,14 @@ mod tests {
             display_size_u32(NATURAL_W, NATURAL_H, rotation_270()),
             (NATURAL_H, NATURAL_W)
         );
+    }
+
+    #[test]
+    fn reports_quarter_turn_angles() {
+        assert_eq!(rotation_degrees(CGAffineTransform::IDENTITY), 0);
+        assert_eq!(rotation_degrees(rotation_90()), 90);
+        assert_eq!(rotation_degrees(rotation_180()), 180);
+        assert_eq!(rotation_degrees(rotation_270()), 270);
     }
 
     #[test]

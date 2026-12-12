@@ -1,13 +1,13 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::android_audio::{self, PCM_ENCODING_16BIT};
 use super::yuv::{self, CropRect};
 use super::{
     compute_video_target_dimensions, crf_to_quality_100, fit_video_dimensions, H264Target,
-    VideoCompressOptions,
+    VideoCompressOptions, VideoDisplayInfo,
 };
 use crate::error::Error;
 
@@ -426,6 +426,42 @@ unsafe fn scan_tracks(
     let video = video.ok_or_else(|| Error::DecodeError("no video track found".into()))?;
 
     Ok((video, audio))
+}
+
+/// Display geometry from container metadata; never decodes a frame.
+pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| Error::DecodeError(format!("failed to open input video: {e}")))?;
+    let len = file
+        .metadata()
+        .map_err(|e| Error::DecodeError(format!("failed to stat input video: {e}")))?
+        .len() as i64;
+
+    unsafe {
+        let ptr = AMediaExtractor_new();
+        if ptr.is_null() {
+            return Err(Error::DecodeError("AMediaExtractor_new failed".into()));
+        }
+        let extractor = Extractor(ptr);
+        let ret = AMediaExtractor_setDataSourceFd(extractor.0, file.as_raw_fd(), 0, len);
+        if ret != AMEDIA_OK {
+            return Err(Error::DecodeError(format!(
+                "AMediaExtractor_setDataSourceFd failed: {ret}"
+            )));
+        }
+
+        let (video, _) = scan_tracks(extractor.0)?;
+        let (width, height) = match video.rotation {
+            90 | 270 => (video.crop.height, video.crop.width),
+            _ => (video.crop.width, video.crop.height),
+        };
+
+        Ok(VideoDisplayInfo {
+            width: width as u32,
+            height: height as u32,
+            rotation: video.rotation,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
