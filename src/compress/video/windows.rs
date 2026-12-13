@@ -8,8 +8,7 @@ use super::frame_rate::{ceil_fps, frame_duration_100ns};
 use super::rgb;
 use super::windows_sample::{classify_read_sample, ReadSampleAction};
 use super::{
-    compute_video_target_dimensions, H264Target, VideoCompressOptions, VideoDisplayInfo,
-    VideoFormat,
+    compute_video_target_dimensions, H264Target, VideoCompressOptions, VideoFormat, VideoInfo,
 };
 use crate::error::Error;
 
@@ -30,6 +29,9 @@ const MFSTARTUP_FULL: u32 = 0;
 /// MF_SOURCE_READER_FIRST_VIDEO_STREAM / _FIRST_AUDIO_STREAM.
 const MF_SOURCE_READER_FIRST_VIDEO_STREAM: u32 = 0xFFFF_FFFC;
 const MF_SOURCE_READER_FIRST_AUDIO_STREAM: u32 = 0xFFFF_FFFD;
+/// Presentation-descriptor attributes such as MF_PD_DURATION belong to the
+/// media source, not to any single stream.
+const MF_SOURCE_READER_MEDIASOURCE: u32 = 0xFFFF_FFFF;
 
 /// MFVideoInterlace_Progressive.
 const MF_VIDEO_INTERLACE_PROGRESSIVE: u32 = 2;
@@ -1108,8 +1110,40 @@ pub fn compress_file(
     transcode(input, output, H264Target::compress(options))
 }
 
-/// Display geometry from container metadata; never decodes a frame.
-pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
+/// MF_PD_DURATION: total presentation duration in 100-nanosecond units
+/// (VT_UI8, occasionally VT_UI4).
+const MF_PD_DURATION: GUID = GUID {
+    data1: 0x6c99_0d33,
+    data2: 0xbb8e,
+    data3: 0x477a,
+    data4: [0x85, 0x98, 0x0d, 0x5d, 0x96, 0xfc, 0xd8, 0x8a],
+};
+
+/// Minimal PROPVARIANT layout for the scalar cases read here.
+#[repr(C)]
+struct PropVariant {
+    vt: u16,
+    reserved: [u16; 3],
+    value: u64,
+    _padding: u64,
+}
+
+const VT_UI4: u16 = 19;
+const VT_UI8: u16 = 21;
+
+/// Duration carried by a `VT_UI8` / `VT_UI4` PROPVARIANT, in milliseconds.
+fn prop_variant_millis(value: &PropVariant) -> u32 {
+    let hundred_ns = match value.vt {
+        VT_UI8 => value.value,
+        VT_UI4 => value.value & 0xFFFF_FFFF,
+        _ => return 0,
+    };
+
+    (hundred_ns / 10_000).min(u32::MAX as u64) as u32
+}
+
+/// Display size and duration from container metadata; never decodes a frame.
+pub fn probe_info(path: &Path) -> Result<VideoInfo, Error> {
     ensure_media_foundation()?;
 
     let in_url = wide_path(path);
@@ -1140,6 +1174,26 @@ pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
             .map(rgb::normalize_rotation)
             .unwrap_or(0);
         release_com(native);
+
+        let mut duration = PropVariant {
+            vt: 0,
+            reserved: [0; 3],
+            value: 0,
+            _padding: 0,
+        };
+        let hr = com_call!(
+            reader,
+            12,
+            unsafe extern "system" fn(*mut c_void, u32, *const GUID, *mut PropVariant) -> HRESULT,
+            MF_SOURCE_READER_MEDIASOURCE,
+            &MF_PD_DURATION,
+            &mut duration
+        );
+        let duration_ms = if hres_ok(hr) {
+            prop_variant_millis(&duration)
+        } else {
+            0
+        };
         release_com(reader);
 
         let (src_w, src_h) = size.map_err(|hr| err_decode("GetUINT64 (MF_MT_FRAME_SIZE)", hr))?;
@@ -1149,10 +1203,11 @@ pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
 
         let (width, height) = rgb::rotated_dimensions(src_w as usize, src_h as usize, rotation);
 
-        Ok(VideoDisplayInfo {
+        Ok(VideoInfo {
             width: width as u32,
             height: height as u32,
             rotation,
+            duration_ms,
         })
     }
 }

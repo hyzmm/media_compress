@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::transform::{display_size_u32, layer_transform, rotation_degrees, CGAffineTransform};
 use super::{
     compute_video_target_dimensions, crf_to_quality_unit, H264Target, VideoCompressOptions,
-    VideoDisplayInfo, VideoFormat,
+    VideoFormat, VideoInfo,
 };
 use crate::error::Error;
 
@@ -451,6 +451,20 @@ unsafe fn asset_duration(asset: Id) -> CMTime {
     cmtime_property(asset, sel(c"duration"))
 }
 
+/// `duration` in whole milliseconds; 0 when the value is not usable.
+fn cmtime_millis(t: CMTime) -> u32 {
+    if !cmtime_is_valid(t) || t.value <= 0 {
+        return 0;
+    }
+
+    let millis = t.value as f64 / t.timescale as f64 * 1000.0;
+    if millis.is_finite() && millis > 0.0 {
+        millis.round().min(u32::MAX as f64) as u32
+    } else {
+        0
+    }
+}
+
 /// The track's display orientation/scale relative to its encoded pixels.
 unsafe fn track_preferred_transform(track: Id) -> CGAffineTransform {
     #[cfg(target_arch = "x86_64")]
@@ -465,8 +479,9 @@ unsafe fn track_preferred_transform(track: Id) -> CGAffineTransform {
     }
 }
 
-/// Display geometry from container/track metadata; never decodes a frame.
-pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
+/// Display size and duration from container/track metadata; never decodes a
+/// frame.
+pub fn probe_info(path: &Path) -> Result<VideoInfo, Error> {
     let _pool = AutoreleasePool::new();
 
     unsafe {
@@ -502,10 +517,11 @@ pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
         let preferred = track_preferred_transform(track);
         let (width, height) = display_size_u32(natural_w, natural_h, preferred);
 
-        Ok(VideoDisplayInfo {
+        Ok(VideoInfo {
             width,
             height,
             rotation: rotation_degrees(preferred),
+            duration_ms: cmtime_millis(asset_duration(asset)),
         })
     }
 }

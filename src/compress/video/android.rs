@@ -7,7 +7,7 @@ use super::android_audio::{self, PCM_ENCODING_16BIT};
 use super::yuv::{self, CropRect};
 use super::{
     compute_video_target_dimensions, crf_to_quality_100, fit_video_dimensions, H264Target,
-    VideoCompressOptions, VideoDisplayInfo,
+    VideoCompressOptions, VideoInfo,
 };
 use crate::error::Error;
 
@@ -51,6 +51,7 @@ extern "C" {
     fn AMediaFormat_new() -> *mut AMediaFormat;
     fn AMediaFormat_delete(fmt: *mut AMediaFormat) -> i32;
     fn AMediaFormat_getInt32(fmt: *mut AMediaFormat, name: *const c_char, out: *mut i32) -> u8;
+    fn AMediaFormat_getInt64(fmt: *mut AMediaFormat, name: *const c_char, out: *mut i64) -> u8;
     fn AMediaFormat_getFloat(fmt: *mut AMediaFormat, name: *const c_char, out: *mut f32) -> u8;
     fn AMediaFormat_getBuffer(
         fmt: *mut AMediaFormat,
@@ -276,6 +277,11 @@ unsafe fn format_i32(fmt: *mut AMediaFormat, key: &'static CStr) -> Option<i32> 
     (AMediaFormat_getInt32(fmt, key.as_ptr(), &mut out) != 0).then_some(out)
 }
 
+unsafe fn format_i64(fmt: *mut AMediaFormat, key: &'static CStr) -> Option<i64> {
+    let mut out: i64 = 0;
+    (AMediaFormat_getInt64(fmt, key.as_ptr(), &mut out) != 0).then_some(out)
+}
+
 unsafe fn format_f32(fmt: *mut AMediaFormat, key: &'static CStr) -> Option<f32> {
     let mut out: f32 = 0.0;
     (AMediaFormat_getFloat(fmt, key.as_ptr(), &mut out) != 0).then_some(out)
@@ -358,6 +364,8 @@ struct VideoTrack {
     rotation: u32,
     frame_rate: i32,
     max_input_size: usize,
+    /// Container duration when the extractor exposes it; 0 otherwise.
+    duration_us: i64,
 }
 
 struct AudioTrack {
@@ -407,6 +415,7 @@ unsafe fn scan_tracks(
                 rotation: normalize_rotation(format_i32(fmt.0, c"rotation-degrees").unwrap_or(0)),
                 frame_rate,
                 max_input_size,
+                duration_us: format_i64(fmt.0, c"durationUs").unwrap_or(0).max(0),
             });
         } else if audio.is_none() && mime.starts_with("audio/") {
             audio = Some(AudioTrack {
@@ -428,8 +437,8 @@ unsafe fn scan_tracks(
     Ok((video, audio))
 }
 
-/// Display geometry from container metadata; never decodes a frame.
-pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
+/// Display size and duration from container metadata; never decodes a frame.
+pub fn probe_info(path: &Path) -> Result<VideoInfo, Error> {
     let file = std::fs::File::open(path)
         .map_err(|e| Error::DecodeError(format!("failed to open input video: {e}")))?;
     let len = file
@@ -456,10 +465,11 @@ pub fn probe_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
             _ => (video.crop.width, video.crop.height),
         };
 
-        Ok(VideoDisplayInfo {
+        Ok(VideoInfo {
             width: width as u32,
             height: height as u32,
             rotation: video.rotation,
+            duration_ms: (video.duration_us / 1000).min(u32::MAX as i64) as u32,
         })
     }
 }

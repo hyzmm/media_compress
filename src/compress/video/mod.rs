@@ -140,12 +140,12 @@ pub(crate) const DEFAULT_CRF: f32 = 28.0;
 pub(crate) const MIN_CRF: f32 = 0.0;
 pub(crate) const MAX_CRF: f32 = 51.0;
 
-/// Display geometry of a video track.
+/// Container metadata of a video track.
 ///
 /// `width`/`height` already have the container rotation applied, so they match
 /// what players (and the compressed output) show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VideoDisplayInfo {
+pub struct VideoInfo {
     /// Display width in pixels.
     pub width: u32,
     /// Display height in pixels.
@@ -153,9 +153,11 @@ pub struct VideoDisplayInfo {
     /// Rotation recorded by the container, normalised to 0 / 90 / 180 / 270
     /// degrees. Mirrored tracks report the rotation part of the transform.
     pub rotation: u32,
+    /// Total duration in milliseconds; 0 when the container does not expose it.
+    pub duration_ms: u32,
 }
 
-/// Probe the display size of a video without decoding any frame.
+/// Probe a video's display size and duration without decoding any frame.
 ///
 /// Only container/track metadata is read, so this is cheap enough to run
 /// before compression. Unlike coded-frame metadata readers, the result has the
@@ -166,20 +168,20 @@ pub struct VideoDisplayInfo {
 /// Implemented for macOS / iOS (AVFoundation), Android (MediaExtractor) and
 /// Windows (Media Foundation). Other platforms return
 /// `Error::PlatformNotSupported`.
-pub fn probe_video_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> {
+pub fn probe_video_info(path: &Path) -> Result<VideoInfo, Error> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        apple::probe_display_info(path)
+        apple::probe_info(path)
     }
 
     #[cfg(target_os = "android")]
     {
-        android::probe_display_info(path)
+        android::probe_info(path)
     }
 
     #[cfg(target_os = "windows")]
     {
-        windows::probe_display_info(path)
+        windows::probe_info(path)
     }
 
     #[cfg(not(any(
@@ -191,7 +193,7 @@ pub fn probe_video_display_info(path: &Path) -> Result<VideoDisplayInfo, Error> 
     {
         let _ = path;
         Err(Error::PlatformNotSupported(
-            "Video display probe is currently only supported on macOS/iOS/Android/Windows".into(),
+            "Video probe is currently only supported on macOS/iOS/Android/Windows".into(),
         ))
     }
 }

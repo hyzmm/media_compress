@@ -2,9 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use media_compress::{
-    compress_video, compress_video_file, probe_video_display_info, VideoCompressOptions,
-};
+use media_compress::{compress_video, compress_video_file, probe_video_info, VideoCompressOptions};
 
 fn is_mp4(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && &bytes[4..8] == b"ftyp"
@@ -70,7 +68,7 @@ fn compress_all_test_videos() {
 
         let data = fs::read(&path).unwrap_or_else(|e| panic!("cannot read {}: {}", file_name, e));
 
-        let source_display = probe_video_display_info(&path).ok();
+        let source_info = probe_video_info(&path).ok();
 
         let original_size = data.len();
         eprintln!("  COMPRESS  {}  size: {} bytes", file_name, original_size);
@@ -100,8 +98,8 @@ fn compress_all_test_videos() {
                 // Compression normalises the container rotation, so the
                 // upright output must keep the source's display aspect ratio
                 // (even when an encoder fallback downscales the frame).
-                if let Some(source) = source_display {
-                    let output = probe_video_display_info(&out_path).unwrap_or_else(|e| {
+                if let Some(source) = source_info {
+                    let output = probe_video_info(&out_path).unwrap_or_else(|e| {
                         panic!("cannot probe compressed {}: {}", out_path.display(), e)
                     });
                     let source_ratio = source.width as f64 / source.height as f64;
@@ -115,6 +113,22 @@ fn compress_all_test_videos() {
                         source.rotation,
                         output.width,
                         output.height
+                    );
+
+                    assert!(
+                        source.duration_ms > 0,
+                        "probe reported no duration for {}",
+                        file_name
+                    );
+                    // Compression preserves the presentation duration; the slack
+                    // absorbs track rounding, not a unit mistake in the probe.
+                    let drift = source.duration_ms.abs_diff(output.duration_ms) as f64;
+                    assert!(
+                        drift <= source.duration_ms as f64 * 0.05,
+                        "duration changed after compression for {}: {} ms -> {} ms",
+                        file_name,
+                        source.duration_ms,
+                        output.duration_ms
                     );
                 }
 

@@ -9,8 +9,8 @@ mod jni_bridge;
 
 pub use compress::image::{compress_image, CompressOptions, ImageFormat};
 pub use compress::video::{
-    compress_video, compress_video_file, probe_video_display_info, VideoCompressOptions,
-    VideoDisplayInfo, VideoFormat,
+    compress_video, compress_video_file, probe_video_info, VideoCompressOptions, VideoFormat,
+    VideoInfo,
 };
 pub use error::Error;
 
